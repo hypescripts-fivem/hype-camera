@@ -162,3 +162,13 @@ AddEventHandler("onResourceStop", function(resource)
     if resource ~= cache.resource then return end
     for id in pairs(targets) do release(id) end
 end)
+
+-- Runtime cameras: cl-main adds them to the shared Cameras list, here only the lookup is updated
+AddEventHandler("hype-camera:client:cameraAdded", function(camera)
+    cameraById[camera.id] = camera
+end)
+
+AddEventHandler("hype-camera:client:cameraRemoved", function(id)
+    cameraById[id] = nil
+    release(id)
+end)

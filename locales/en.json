@@ -1,6 +1,9 @@
 {
     "title": "Security Cameras",
     "target_label": "Security Cameras",
+    "place": {
+        "help": "[WASD] Move  ·  [Q / E] Down / Up  ·  [Mouse] Aim  ·  [Scroll] Zoom  ·  [SHIFT] Fast  ·  [ENTER] Install  ·  [BACKSPACE] Cancel"
+    },
     "notify": {
         "no_access": "You don't have access to the security cameras.",
         "offline": "This camera is currently offline.",

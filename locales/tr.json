@@ -1,6 +1,9 @@
 {
     "title": "Güvenlik Kameraları",
     "target_label": "Güvenlik Kameraları",
+    "place": {
+        "help": "[WASD] Hareket  ·  [Q / E] Aşağı / Yukarı  ·  [Fare] Nişan  ·  [Tekerlek] Yakınlaştır  ·  [SHIFT] Hızlı  ·  [ENTER] Kur  ·  [BACKSPACE] İptal"
+    },
     "notify": {
         "no_access": "Güvenlik kameralarına erişim yetkin yok.",
         "offline": "Bu kamera şu anda çevrimdışı.",

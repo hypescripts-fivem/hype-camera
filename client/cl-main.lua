@@ -36,6 +36,7 @@ local menuOpen = false
 local viewing = nil ---@type table?
 local cam = nil
 local switching = false
+local external = false ---@type boolean Opened through exports.View (e.g. an MDT): leaving the camera closes the viewer instead of showing the list
 local signalLost = false
 local terminalCoords = nil ---@type vector3?
 local radarWasHidden = false
@@ -548,9 +549,18 @@ function CloseCameras()
 
     SetNuiFocus(false, false)
     SendNUIMessage({ action = "nui/hide" })
+
+    if external then
+        external = false
+        -- Lets the resource that opened the camera (e.g. an MDT) take over again
+        TriggerEvent("hype-camera:client:viewerClosed")
+    end
 end
 
 local function backToMenu()
+    -- Opened directly through exports.View: there is no list to return to
+    if external then return CloseCameras() end
+
     exitCamera()
     menuOpen = true
 
@@ -747,6 +757,66 @@ end)
 
 --#endregion
 
+--#region Cameras added / removed at runtime (server exports AddCamera / RemoveCamera)
+
+---Re-numbers the list after a change, so channel numbers and [Q]/[E] order stay right.
+---@return nil
+local function reindex()
+    for index, camera in ipairs(Cameras) do camera.index = index end
+end
+
+---@param data table Plain camera from the server (coords/rot as tables)
+---@return nil
+local function addRuntimeCamera(data)
+    if type(data) ~= "table" or not data.id or cameraById[data.id] then return end
+
+    local camera = {
+        id = data.id,
+        label = data.label,
+        category = data.category,
+        coords = vec3(data.coords.x + 0.0, data.coords.y + 0.0, data.coords.z + 0.0),
+        rot = vec3((data.rot and data.rot.x or -35.0) + 0.0, 0.0, (data.rot and data.rot.z or 0.0) + 0.0),
+        fov = data.fov,
+        custom = true,
+    }
+
+    -- Cameras is the shared config table (the destroy module iterates it too)
+    Cameras[#Cameras + 1] = camera
+    cameraById[camera.id] = camera
+    reindex()
+    TriggerEvent("hype-camera:client:cameraAdded", camera)
+
+    if menuOpen then SendNUIMessage({ action = "nui/cameras", payload = { cameras = cameraList() } }) end
+end
+
+RegisterNetEvent("hype-camera:client:added", addRuntimeCamera)
+
+RegisterNetEvent("hype-camera:client:removed", function(id)
+    if not cameraById[id] then return end
+
+    if viewing and viewing.id == id then CloseCameras() end
+
+    for index, camera in ipairs(Cameras) do
+        if camera.id == id then
+            table.remove(Cameras, index)
+            break
+        end
+    end
+    cameraById[id] = nil
+    reindex()
+    TriggerEvent("hype-camera:client:cameraRemoved", id)
+
+    if menuOpen then SendNUIMessage({ action = "nui/cameras", payload = { cameras = cameraList() } }) end
+end)
+
+-- Cameras added before this client joined
+CreateThread(function()
+    local list = lib.callback.await("hype-camera:server:custom", false) or {}
+    for _, data in ipairs(list) do addRuntimeCamera(data) end
+end)
+
+--#endregion
+
 --#region Terminals / commands
 
 ---Registers a target zone for every configured terminal, through the target module,
@@ -804,5 +874,39 @@ exports("Open", function() OpenCameras() end)
 exports("Close", function() CloseCameras() end)
 exports("IsOpen", function() return menuOpen or viewing ~= nil end)
 exports("GetViewingCamera", function() return viewing and viewing.id or nil end)
+
+---Opens one camera directly, without the camera list (e.g. from an MDT tablet).
+---Uses the same server-side access check as the list. Leaving the camera closes the
+---viewer and fires the local event "hype-camera:client:viewerClosed". [Q]/[E] still
+---switch between cameras. Blocks until the feed is shown, so call it from a thread or a NUI callback.
+---@param id string Camera id from config/cameras.lua
+---@return boolean success
+---@return string? error One of "invalid", "offline", "busy", "cancelled", "no_access"
+exports("View", function(id)
+    if type(id) ~= "string" or not cameraById[id] then return false, "invalid" end
+    if viewing and viewing.id == id then return true end
+    if switching or IsPauseMenuActive() then return false, "busy" end
+
+    if not menuOpen and not viewing then
+        if not lib.callback.await("hype-camera:server:access", false) then return false, "no_access" end
+
+        terminalCoords = nil
+        identities, failedAt = {}, {}
+        external = true
+        -- connect() needs the viewer to count as open; the list is never shown
+        menuOpen = true
+        SendNUIMessage({
+            action = "nui/open",
+            payload = { locales = lib.getLocales(), ui = Config.UI, categories = Config.Categories, cameras = cameraList() },
+        })
+        -- "nui/open" shows the list; switch to the connecting screen in the same frame
+        -- so the list never paints while the server answers the view request
+        SendNUIMessage({ action = "nui/connecting", payload = cameraPayload(cameraById[id]) })
+    end
+
+    local ok, err = connect(id)
+    if not ok and not viewing then CloseCameras() end
+    return ok, err
+end)
 
 --#endregion

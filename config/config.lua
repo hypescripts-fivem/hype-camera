@@ -34,6 +34,13 @@ return {
         zoomSmooth = 10.0,       -- Zoom smoothing (higher = faster)
     },
 
+    -- Placing new cameras in the world (exports.Place, e.g. from an MDT tablet)
+    Placement = {
+        maxDistance = 35.0,      -- m, how far the camera may be moved away from the player
+        moveSpeed = 3.0,         -- m per second, [SHIFT] multiplies it by Controls.fastMultiplier
+        lookSpeed = 8.0,         -- mouse sensitivity
+    },
+
     -- Can be overridden per camera with "fov" and "limits"
     Defaults = {
         fov = 60.0,

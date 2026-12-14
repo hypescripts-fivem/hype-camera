@@ -11,6 +11,75 @@ local SHOOT_COOLDOWN <const> = 500
 local cameras = {}
 for _, camera in ipairs(Cameras) do cameras[camera.id] = camera end
 
+--#region Cameras added at runtime (exports.AddCamera), stored in KVP
+
+local CUSTOM_KEY <const> = "hype-camera:custom"
+local CAMERA_ID_PATTERN <const> = "^[a-z0-9_]+$"
+
+local categoryIds = {}
+for _, category in ipairs(Config.Categories) do categoryIds[category.id] = true end
+
+---Turns a camera into plain values (vectors to tables) for KVP / JSON.
+---@param camera table
+---@return table
+local function serialize(camera)
+    return {
+        id = camera.id,
+        label = camera.label,
+        category = camera.category,
+        coords = { x = camera.coords.x, y = camera.coords.y, z = camera.coords.z },
+        rot = { x = camera.rot.x, y = camera.rot.y, z = camera.rot.z },
+        fov = camera.fov,
+        addedBy = camera.addedBy,
+        addedAt = camera.addedAt,
+    }
+end
+
+---Builds a camera entry from plain values (KVP or an export call).
+---@param data table
+---@return table
+local function deserialize(data)
+    return {
+        id = data.id,
+        label = data.label,
+        category = data.category,
+        coords = vec3(data.coords.x + 0.0, data.coords.y + 0.0, data.coords.z + 0.0),
+        rot = vec3((data.rot and data.rot.x or -35.0) + 0.0, 0.0, (data.rot and data.rot.z or 0.0) + 0.0),
+        fov = tonumber(data.fov),
+        addedBy = data.addedBy,
+        addedAt = data.addedAt,
+        custom = true,
+    }
+end
+
+---Writes every runtime camera to KVP so they survive a restart.
+---@return nil
+local function saveCustom()
+    local list = {}
+    for _, camera in ipairs(Cameras) do
+        if camera.custom then list[#list + 1] = serialize(camera) end
+    end
+    SetResourceKvp(CUSTOM_KEY, json.encode(list))
+end
+
+do
+    local saved = json.decode(GetResourceKvpString(CUSTOM_KEY) or "[]") or {}
+    local loaded = 0
+    for _, data in ipairs(saved) do
+        if type(data) == "table" and type(data.id) == "string" and not cameras[data.id] and data.coords then
+            local camera = deserialize(data)
+            Cameras[#Cameras + 1] = camera
+            cameras[camera.id] = camera
+            loaded = loaded + 1
+        else
+            Debug("warning", "skipped a saved camera: %s", type(data) == "table" and tostring(data.id) or "invalid entry")
+        end
+    end
+    Debug("info", "%s runtime cameras loaded from KVP", loaded)
+end
+
+--#endregion
+
 ---@type table<number, string> Viewer source to camera id
 local viewers = {}
 local lastIdentify = {}
@@ -269,6 +338,115 @@ exports("GetViewers", function(id)
     local list = {}
     for source, cameraId in pairs(viewers) do
         if not id or cameraId == id then list[#list + 1] = source end
+    end
+    return list
+end)
+
+---Returns the camera list with live status, for resources that show cameras in their own
+---UI (e.g. an MDT). The order follows config/cameras.lua.
+---Each camera: id, label, category, coords, offline (nil = online, true = switched off,
+---number = shot, offline until that os.time), viewers (players watching it right now).
+---@return { categories: table[], cameras: table[] }
+exports("GetCameras", function()
+    local watching = {}
+    for _, cameraId in pairs(viewers) do watching[cameraId] = (watching[cameraId] or 0) + 1 end
+
+    local list = {}
+    for index, camera in ipairs(Cameras) do
+        list[index] = {
+            id = camera.id,
+            label = camera.label,
+            category = camera.category,
+            coords = camera.coords,
+            offline = offline[camera.id],
+            viewers = watching[camera.id] or 0,
+            custom = camera.custom == true,
+        }
+    end
+
+    return { categories = Config.Categories, cameras = list }
+end)
+
+---Adds a camera at runtime and saves it, so it survives a restart. Every client gets it
+---right away. Permission checks are the caller's job (e.g. the MDT checks the rank).
+---@param data { id: string, label: string, category: string, coords: vector3|table, rot: vector3|table?, fov: number?, addedBy: string? }
+---@return boolean success
+---@return table|string result The new camera (plain values) or an error: "invalid", "duplicate", "category"
+exports("AddCamera", function(data)
+    if type(data) ~= "table" or type(data.id) ~= "string" or type(data.label) ~= "string" or type(data.coords) ~= "table" and type(data.coords) ~= "vector3" then
+        return false, "invalid"
+    end
+    if #data.id < 3 or #data.id > 40 or not data.id:match(CAMERA_ID_PATTERN) then return false, "invalid" end
+    if #data.label == 0 or #data.label > 60 then return false, "invalid" end
+    if cameras[data.id] then return false, "duplicate" end
+    if not categoryIds[data.category] then return false, "category" end
+
+    local x, y, z = tonumber(data.coords.x), tonumber(data.coords.y), tonumber(data.coords.z)
+    if not x or not y or not z then return false, "invalid" end
+
+    local camera = deserialize({
+        id = data.id,
+        label = data.label,
+        category = data.category,
+        coords = { x = x, y = y, z = z },
+        rot = data.rot and { x = tonumber(data.rot.x) or -35.0, z = tonumber(data.rot.z) or 0.0 },
+        fov = data.fov,
+        addedBy = data.addedBy,
+        addedAt = os.time(),
+    })
+
+    Cameras[#Cameras + 1] = camera
+    cameras[camera.id] = camera
+    saveCustom()
+
+    local plain = serialize(camera)
+    TriggerClientEvent("hype-camera:client:added", -1, plain)
+    -- For logs / other resources: AddEventHandler("hype-camera:server:cameraAdded", function(camera) end)
+    TriggerEvent("hype-camera:server:cameraAdded", plain)
+
+    Debug("success", "camera %s (%s) added at %s by %s", camera.id, camera.label, camera.coords, tostring(camera.addedBy))
+    return true, plain
+end)
+
+---Removes a camera that was added at runtime. Cameras from config/cameras.lua can't be removed.
+---@param id string Camera id
+---@return boolean success
+---@return string? error "invalid" when it does not exist, "config" when it comes from the config file
+exports("RemoveCamera", function(id)
+    local camera = cameras[id]
+    if not camera then return false, "invalid" end
+    if not camera.custom then return false, "config" end
+
+    for index, entry in ipairs(Cameras) do
+        if entry.id == id then
+            table.remove(Cameras, index)
+            break
+        end
+    end
+    cameras[id] = nil
+
+    if offline[id] then
+        offline[id] = nil
+        GlobalState[OFFLINE_KEY] = offline
+    end
+    -- Watchers fall back; their client closes the viewer when it gets "removed"
+    for source, cameraId in pairs(viewers) do
+        if cameraId == id then viewers[source] = nil end
+    end
+
+    saveCustom()
+    TriggerClientEvent("hype-camera:client:removed", -1, id)
+    TriggerEvent("hype-camera:server:cameraRemoved", id)
+
+    Debug("info", "camera %s removed", id)
+    return true
+end)
+
+---Runtime cameras for clients that joined after they were added (config cameras are already in the client files).
+lib.callback.register("hype-camera:server:custom", function()
+    local list = {}
+    for _, camera in ipairs(Cameras) do
+        if camera.custom then list[#list + 1] = serialize(camera) end
     end
     return list
 end)
